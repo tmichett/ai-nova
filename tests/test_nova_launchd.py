@@ -13,7 +13,7 @@ def stub(path: Path, body: str) -> None:
 
 
 def run_wrapper(tmp_path: Path, *args: str, env_file: str | None = None, key_file: Path | None = None,
-                extra_env: dict | None = None) -> subprocess.CompletedProcess[str]:
+                extra_env: dict | None = None, with_tools: bool = True) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     home = tmp_path / "home"
@@ -25,14 +25,16 @@ if [ -n "${{OTHER_SECRET:-}}" ]; then echo "OTHER_SET" >> {log}; else echo "OTHE
 if [ "${{ENMAAS_API_KEY:-}}" = "sekrit-value" ]; then echo "KEY_MATCH" >> {log}; else echo "KEY_MISS" >> {log}; fi
 exit 0
 ''')
-    stub(bin_dir / "opencode", "exit 0\n")
-    stub(bin_dir / "agent", '''
+    if with_tools:
+        stub(bin_dir / "opencode", "exit 0\n")
+        stub(bin_dir / "agent", '''
 if [ "$1" = "status" ]; then echo "Not logged in"; exit 0; fi
 exit 0
 ''')
     key = key_file if key_file is not None else tmp_path / "missing-key"
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "NOVA_LAUNCH_PATH": f"{bin_dir}:/usr/bin:/bin",
         "HOME": str(home),
         "NOVA_ENMAAS_KEY_FILE": str(key),
         "NOVA_ENV_FILE": env_file or str(home / ".cursor" / "missing.env"),
@@ -59,10 +61,11 @@ def test_runner_exports_only_the_enmaas_key(tmp_path):
     assert "do-not-export" not in done.stdout + done.stderr
 
 
-def test_runner_without_a_key_exits(tmp_path):
+def test_runner_without_a_key_still_starts(tmp_path):
     done = run_wrapper(tmp_path, "runner")
-    assert done.returncode == 1
+    assert done.returncode == 0, done.stderr
     assert "ENMAAS_API_KEY" in done.stderr
+    assert "nova runner" in done.log
     assert "sekrit-value" not in done.stdout + done.stderr
 
 
@@ -85,6 +88,23 @@ def test_runner_warns_when_cursor_is_logged_out_and_still_starts(tmp_path):
     assert "Cursor runs need agent login or CURSOR_API_KEY" in done.stderr
     assert "KEY_MATCH" in done.log
     assert "sekrit-value" not in done.stdout + done.stderr
+
+
+def test_runner_starts_without_opencode_or_agent(tmp_path):
+    done = run_wrapper(tmp_path, "runner", with_tools=False)
+    assert done.returncode == 0, done.stderr
+    assert "opencode" in done.stderr and "agent" in done.stderr
+    assert "nova runner" in done.log
+
+
+def test_mac_launch_scripts_have_no_personal_home():
+    start = REPO / "scripts" / "start-nova.sh"
+    health = REPO / "scripts" / "health-check-nova.sh"
+    for path in (WRAPPER, start, health):
+        text = path.read_text()
+        assert "/Users/" not in text, path.name
+        assert "configure-nova-travis" not in text, path.name
+        assert "start-ai-brain" not in text, path.name
 
 
 def test_installer_exits_2_when_uname_is_not_darwin(tmp_path):

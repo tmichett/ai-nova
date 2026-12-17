@@ -4,7 +4,7 @@ from dataclasses import replace
 from fastapi.testclient import TestClient
 
 from nova.api import create_app
-from nova.config import load_config, write_chat_scope
+from nova.config import load_config, write_chat_scope, write_vault_whole
 from nova.net import Outbound
 
 from test_api import ApiShelf, parse_sse
@@ -52,6 +52,75 @@ def test_write_chat_scope_updates_only_the_chat_table(tmp_path):
     assert load_config(path).chat_scope == "vault"
 
 
+def test_write_chat_scope_keeps_a_header_comment(tmp_path):
+    path = tmp_path / "nova.toml"
+    path.write_text('[chat]  # answers\nscope = "brain"\n')
+    write_chat_scope(path, "vault")
+    text = path.read_text()
+    assert text.count("[chat]") == 1
+    assert 'scope = "vault"' in text
+    assert load_config(path).chat_scope == "vault"
+
+
+def test_write_chat_scope_updates_a_dotted_key(tmp_path):
+    path = tmp_path / "nova.toml"
+    path.write_text('chat.scope = "brain"\n[vault]\ndir = "/tmp/notes"\n')
+    write_chat_scope(path, "vault")
+    text = path.read_text()
+    assert "[chat]" not in text
+    assert 'chat.scope = "vault"' in text
+    assert 'dir = "/tmp/notes"' in text
+    assert load_config(path).chat_scope == "vault"
+
+
+def test_write_chat_scope_updates_an_inline_table(tmp_path):
+    path = tmp_path / "nova.toml"
+    path.write_text('chat = { scope = "brain", prompt_budget = 2500 }\n')
+    write_chat_scope(path, "vault")
+    text = path.read_text()
+    assert "[chat]" not in text
+    assert 'scope = "vault"' in text
+    assert "prompt_budget = 2500" in text
+    assert load_config(path).chat_scope == "vault"
+
+
+def test_write_chat_scope_refuses_a_multiline_inline_table(tmp_path):
+    path = tmp_path / "nova.toml"
+    original = 'chat = {\n  scope = "brain"\n}\n'
+    path.write_text(original)
+    try:
+        write_chat_scope(path, "vault")
+    except ValueError as exc:
+        assert "nothing was written" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+    assert path.read_text() == original
+
+
+def test_write_chat_scope_leaves_a_broken_file_unchanged(tmp_path):
+    path = tmp_path / "nova.toml"
+    original = '[chat]\nscope = "brain"\n[chat]\nscope = "vault"\n'
+    path.write_text(original)
+    try:
+        write_chat_scope(path, "vault")
+    except ValueError as exc:
+        assert "nothing was written" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+    assert path.read_text() == original
+
+
+def test_write_vault_whole_keeps_a_header_comment(tmp_path):
+    path = tmp_path / "nova.toml"
+    path.write_text('[vault]  # notes\ninclude = ["AI Brain"]\n')
+    write_vault_whole(path, True)
+    text = path.read_text()
+    assert text.count("[vault]") == 1
+    assert "whole = true" in text
+    assert 'include = ["AI Brain"]' in text
+    assert load_config(path).vault_whole is True
+
+
 def test_write_chat_scope_appends_a_chat_table(tmp_path):
     path = tmp_path / "nova.toml"
     path.write_text('[vault]\ninclude = ["AI Brain"]\n')
@@ -73,6 +142,13 @@ def test_saving_vault_scope_indexes_the_rest_of_the_vault(cfg):
         assert "whole = true" in text
         assert load_config(path).vault_whole is True
         assert client.get("/api/graph").json()["vault"]["notes"] >= 1
+        narrowed = client.post("/api/chat/scope", json={"scope": "brain"})
+        assert narrowed.status_code == 200
+        assert "whole = false" in path.read_text()
+        assert load_config(path).vault_whole is False
+        assert load_config(path).chat_scope == "brain"
+        assert client.get("/api/graph").json()["vault"]["notes"] == 0
+        assert client.get("/api/chat/scope").json() == {"scope": "brain"}
 
 
 def test_saving_chat_scope_writes_the_file_and_is_the_default(cfg):

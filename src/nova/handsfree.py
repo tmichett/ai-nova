@@ -1001,7 +1001,8 @@ class HandsFree:
         try:
             extra = ""
             try:
-                async for name, data in chat.run_turn(self.deps, conversation, sentence, voice=True):
+                scope = self.deps.cfg.chat_scope if self.deps.cfg.chat_scope in ("brain", "vault") else "brain"
+                async for name, data in chat.run_turn(self.deps, conversation, sentence, voice=True, scope=scope):
                     if name == "route" and data.get("route") in ("chat", "smalltalk") and self._stage == "sorting":
                         self._stage = "answering"  # nothing is carried out: only an answer is made
                     elif name == "token":

@@ -43,8 +43,8 @@ QUESTION_CHARS = 400
 COVERAGE = 0.6
 CANDIDATES = 60
 # A word found in this many notes, or in this share of the index, is too common to
-# decide what the question is about. "file" and "vault" are in hundreds of notes;
-# they must not hide the note that holds the rare words.
+# set the bar. "file" and "vault" are in hundreds of notes; they must not hide the
+# note that holds the rare words. One rare word still leaves the other words in.
 COMMON_TERM_NOTES = 20
 COMMON_TERM_SHARE = 0.05
 
@@ -319,55 +319,52 @@ class Index:
 
         BM25 alone rewards one rare incidental word ("today", "joke"), which turns
         small talk into a search. So: count the distinct words each node covers.
-        A word that is in a large share of the index ("file", "vault") does not
-        count toward that bar, or it hides the note that holds the rare words.
+        A word in a large share of the index ("file", "vault") does not set that
+        bar when the question also has two rare words that some note covers
+        together. One rare word does not throw away notes that match the rest.
         """
-        covered: dict[str, int] = {}
-        in_title: set[str] = set()
         per_term: dict[str, list[str]] = {}
         for term in terms:
             ids = [row[0] for row in self.db.execute(
                 "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", (f'"{term}"',)) if row[0] not in hidden]
-            if not ids:
-                continue
-            per_term[term] = ids
-            for node_id in ids:
-                covered[node_id] = covered.get(node_id, 0) + 1
-            in_title.update(row[0] for row in self.db.execute(
-                "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", (f'title : "{term}"',))
-                if row[0] not in hidden)
-        if not covered:
+            if ids:
+                per_term[term] = ids
+        if not per_term:
             return set()
         total = self.db.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
         common_at = max(COMMON_TERM_NOTES, math.ceil(total * COMMON_TERM_SHARE))
         distinctive = [term for term, ids in per_term.items() if len(ids) < common_at]
-        if distinctive and len(distinctive) < len(per_term):
-            covered = {}
-            in_title = set()
-            for term in distinctive:
+
+        def finish(use: list[str]) -> tuple[set[str], int]:
+            covered: dict[str, int] = {}
+            in_title: set[str] = set()
+            for term in use:
                 for node_id in per_term[term]:
                     covered[node_id] = covered.get(node_id, 0) + 1
                 in_title.update(row[0] for row in self.db.execute(
                     "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", (f'title : "{term}"',))
                     if row[0] not in hidden)
-            known_terms = len(distinctive)
-        else:
-            known_terms = len(per_term)
-        if known_terms <= 1:
-            return set(covered)
-        # a cache or index note mentions everything, so it must not set the bar
-        catch_all = {
-            row["id"] for row in self.db.execute("SELECT id, path FROM nodes WHERE kind = 'note'")
-            if row["path"].rsplit("/", 1)[-1] in self.cfg.vault_navigation
-        }
-        best = max((n for node_id, n in covered.items() if node_id not in catch_all), default=0)
-        if best == 0:
-            best = max(covered.values())
-        if best == 1:
-            # no node covers two words: only a title match says "this is about that"
-            return in_title
-        need = max(2, math.ceil(COVERAGE * best))
-        return {node_id for node_id, count in covered.items() if count >= need}
+            if len(use) <= 1:
+                return set(covered), 1 if covered else 0
+            # a cache or index note mentions everything, so it must not set the bar
+            catch_all = {
+                row["id"] for row in self.db.execute("SELECT id, path FROM nodes WHERE kind = 'note'")
+                if row["path"].rsplit("/", 1)[-1] in self.cfg.vault_navigation
+            }
+            best = max((n for node_id, n in covered.items() if node_id not in catch_all), default=0)
+            if best == 0:
+                best = max(covered.values())
+            if best == 1:
+                # no node covers two words: only a title match says "this is about that"
+                return in_title, best
+            need = max(2, math.ceil(COVERAGE * best))
+            return {node_id for node_id, count in covered.items() if count >= need}, best
+
+        if len(distinctive) >= 2:
+            kept, best = finish(distinctive)
+            if best >= 2 and kept:
+                return kept
+        return finish(list(per_term))[0]
 
     def _titles(self, hidden: set[str] = frozenset()) -> list[tuple[str, list[str]]]:
         return [(row["id"], query_terms(row["title"]))

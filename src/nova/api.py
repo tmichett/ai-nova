@@ -300,12 +300,13 @@ def create_app(cfg: Config, *, shelf: Shelf | None = None,
             return _error(400, "no configuration file to write")
         try:
             write_chat_scope(cfg.config_path, scope)
-            if scope == "vault":
-                write_vault_whole(cfg.config_path, True)
-                widened = replace(index.cfg, vault_whole=True)
-                index.cfg = widened
-                deps.cfg = widened
-                index.refresh()
+            write_vault_whole(cfg.config_path, scope == "vault")
+            updated = replace(index.cfg, chat_scope=scope, vault_whole=(scope == "vault"))
+            index.cfg = updated
+            deps.cfg = updated
+            index.refresh()
+        except ValueError as exc:
+            return _error(400, str(exc))
         except OSError as exc:
             return _error(500, f"could not write the configuration file: {exc}")
         saved_scope["scope"] = scope

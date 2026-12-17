@@ -223,7 +223,8 @@ async def test_notes_reach_the_brain(corpus_cfg):
     await events(make_deps(corpus_cfg, brain), "where do backups go?")
     messages, num_predict = brain.calls[0]
     assert messages[0]["content"] == load_persona()
-    assert f'Note "backup-drive":\nFile: {corpus_cfg.vault_dir / "Notes/backup-drive.md"}\nBackups go' in messages[-1]["content"]
+    assert 'Note "backup-drive":\nBackups go' in messages[-1]["content"]
+    assert "File:" not in messages[-1]["content"]
     assert messages[-1]["content"].rstrip().endswith("Question: where do backups go?")
     assert num_predict == 300
 

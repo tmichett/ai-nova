@@ -688,6 +688,7 @@ export function App() {
             noteScope={savedScope}
             noteError={scopeError}
             onNoteScope={(next) => void saveScope(next)}
+            brainWhere={brain?.where}
           />
         </main>
       )}

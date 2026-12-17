@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import re
-import tomllib
 import shutil
+import tempfile
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -447,81 +448,100 @@ def load_config(path: Path | None = None) -> Config:
     return cfg
 
 
-def _section_name(line: str) -> str | None:
-    """The name of a `[table]` or `[[array]]` header, or None for an ordinary line."""
-    stripped = line.strip()
-    if not stripped.startswith("[") or not stripped.endswith("]"):
-        return None
-    return stripped.strip("[]").strip()
+def _inline_assign(line: str, key: str, literal: str) -> str:
+    """Replace `key = value` inside a one-line inline table, or add it before `}`."""
+    assignment = re.compile(
+        rf"(\b{re.escape(key)}\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|true|false|-?\d+(?:\.\d+)?)"
+    )
+    if assignment.search(line):
+        return assignment.sub(lambda match: match.group(1) + literal, line, count=1)
+    return re.sub(
+        r"\}(\s*(?:#.*)?)$",
+        lambda match: f", {key} = {literal} }}" + match.group(1),
+        line,
+        count=1,
+    )
+
+
+def assign_toml_key(path: Path, section: str, key: str, literal: str) -> None:
+    """Set `section.key` to a TOML literal and leave every other line alone.
+
+    A header comment (`[chat]  # answers`), a root dotted key (`chat.scope = ...`),
+    and a one-line inline table are updated in place. The new text is parsed
+    before the file is replaced. A file that does not parse, or an edit that
+    would not, is left untouched.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", section) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError(f"refusing to write [{section}] {key}; nothing was written")
+    try:
+        expected = tomllib.loads(f"v = {literal}")["v"]
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"refusing to write {literal!r}; nothing was written") from exc
+    original = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if path.is_file():
+        try:
+            tomllib.loads(original)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{path} does not parse ({exc}); nothing was written") from exc
+    lines = original.splitlines()
+    header = re.compile(rf"^\s*\[{re.escape(section)}\]\s*(?:#.*)?$")
+    dotted = re.compile(rf"^\s*{re.escape(section)}\.{re.escape(key)}\s*=")
+    one_line = re.compile(rf"^\s*{re.escape(section)}\s*=\s*\{{.*\}}\s*(?:#.*)?$")
+    opened = re.compile(rf"^\s*{re.escape(section)}\s*=\s*\{{")
+    new_line = f"{key} = {literal}"
+    start = next((i for i, text in enumerate(lines) if header.match(text)), None)
+    if start is not None:
+        end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*\[", lines[i])), len(lines))
+        active = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        hit = next((i for i in range(start + 1, end) if active.match(lines[i])), None)
+        if hit is not None:
+            lines[hit] = new_line
+        else:
+            lines.insert(start + 1, new_line)
+    else:
+        dotted_at = next((i for i, text in enumerate(lines) if dotted.match(text)), None)
+        inline_at = next((i for i, text in enumerate(lines) if one_line.match(text)), None)
+        if dotted_at is not None:
+            lines[dotted_at] = f"{section}.{key} = {literal}"
+        elif inline_at is not None:
+            lines[inline_at] = _inline_assign(lines[inline_at], key, literal)
+        elif any(opened.match(text) for text in lines):
+            raise ValueError(
+                f"[{section}] is a multi-line inline table; nothing was written"
+            )
+        else:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.extend([f"[{section}]", new_line])
+    text = "\n".join(lines) + "\n"
+    try:
+        got = tomllib.loads(text).get(section, {}).get(key)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(
+            f"{path} would not parse after setting [{section}] {key} ({exc}); nothing was written"
+        ) from exc
+    if got != expected:
+        raise ValueError(f"{path}: [{section}] {key} would not take the new value; nothing was written")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o7777 if path.is_file() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".nova.toml.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def write_chat_scope(path: Path, scope: str) -> None:
-    """Set `[chat] scope` in an existing nova.toml and leave every other line alone."""
+    """Set `[chat] scope` and leave every other line alone."""
     if scope not in ("brain", "vault"):
         raise ValueError(f'chat.scope must be "brain" or "vault", got {scope!r}')
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    chat_start = None
-    chat_end = len(lines)
-    for index, line in enumerate(lines):
-        name = _section_name(line)
-        if name is None:
-            continue
-        if name == "chat" and chat_start is None:
-            chat_start = index
-        elif chat_start is not None:
-            chat_end = index
-            break
-    new_line = f'scope = "{scope}"'
-    if chat_start is None:
-        if lines and lines[-1].strip():
-            lines.append("")
-        lines.extend(["[chat]", new_line])
-    else:
-        replaced = False
-        for index in range(chat_start + 1, chat_end):
-            stripped = lines[index].strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.split("=", 1)[0].strip() == "scope":
-                lines[index] = new_line
-                replaced = True
-                break
-        if not replaced:
-            lines.insert(chat_start + 1, new_line)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assign_toml_key(path, "chat", "scope", f'"{scope}"')
 
 
 def write_vault_whole(path: Path, enabled: bool) -> None:
     """Set `[vault] whole` and leave every other line alone."""
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    start = None
-    end = len(lines)
-    for index, line in enumerate(lines):
-        name = _section_name(line)
-        if name is None:
-            continue
-        if name == "vault" and start is None:
-            start = index
-        elif start is not None:
-            end = index
-            break
-    new_line = "whole = true" if enabled else "whole = false"
-    if start is None:
-        if lines and lines[-1].strip():
-            lines.append("")
-        lines.extend(["[vault]", new_line])
-    else:
-        replaced = False
-        for index in range(start + 1, end):
-            stripped = lines[index].strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.split("=", 1)[0].strip() == "whole":
-                lines[index] = new_line
-                replaced = True
-                break
-        if not replaced:
-            lines.insert(start + 1, new_line)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assign_toml_key(path, "vault", "whole", "true" if enabled else "false")

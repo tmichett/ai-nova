@@ -151,8 +151,9 @@ need no login; favorites and your own recipes use your Lidl session.
 
 ## Requirements
 
-- Linux (tested on Fedora 45, Ubuntu 26.04, Debian 13 and Arch Linux), or Windows 11 through WSL 2 with systemd
-  (tested with the `FedoraLinux-45` image; see [Windows (WSL)](../README.md#windows-wsl)). macOS is not supported yet.
+- Linux (tested on Fedora 45, Ubuntu 26.04, Debian 13 and Arch Linux), Windows 11 through WSL 2 with systemd
+  (tested with the `FedoraLinux-45` image; see [Windows (WSL)](../README.md#windows-wsl)), or macOS with LaunchAgents
+  (see [macOS](macos.md)). On a Mac, Ollama and the coding-agent CLIs are optional: the notes page runs without them.
 - `git`, `uv` and Node.js with `npm` (Fedora: `sudo dnf install git uv nodejs-npm curl`; Debian or Ubuntu:
   `sudo apt install git curl npm`, plus uv from https://docs.astral.sh/uv/; Arch: `sudo pacman -S git uv nodejs npm curl`).
 - Optional: Ollama (a local model), Home Assistant, an agent CLI (Claude Code, opencode 2, Cursor, Codex).

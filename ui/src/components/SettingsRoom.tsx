@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { sessionApi, type Me } from '../lib/session'
 import { voiceApi, voiceLabel, voiceLine, type VoiceChoices, type VoiceLang, type VoiceStatus } from '../lib/voice'
 import { THEMES, type Menu, type Theme } from '../lib/themes'
-import type { Scope } from '../lib/scope'
+import { scopeWarning, type Scope } from '../lib/scope'
 
 type Props = {
   theme: string
@@ -12,6 +12,8 @@ type Props = {
   noteScope: Scope
   noteError: string | null
   onNoteScope(scope: Scope): void
+  /** Where the current brain runs. `cloud` is Claude: the whole vault would leave this machine. */
+  brainWhere?: string
 }
 
 /** A small picture of the theme: its background, a panel, text, the accent and a few graph colours. */
@@ -63,7 +65,8 @@ function ThemeGroup({ title, family, current, onTheme }: { title: string; family
   )
 }
 
-export function SettingsRoom({ theme, menu, onTheme, onMenu, noteScope, noteError, onNoteScope }: Props) {
+export function SettingsRoom({ theme, menu, onTheme, onMenu, noteScope, noteError, onNoteScope, brainWhere }: Props) {
+  const cloudWarning = scopeWarning('vault', brainWhere)
   return (
     <div className="settings">
       <header>
@@ -84,6 +87,7 @@ export function SettingsRoom({ theme, menu, onTheme, onMenu, noteScope, noteErro
             <span>Every note in the vault. Saving this indexes folders outside AI Brain.</span>
           </button>
         </div>
+        {cloudWarning && <p className="composer-warning">{cloudWarning}</p>}
         {noteError && <p className="composer-warning">{noteError}</p>}
       </section>
 

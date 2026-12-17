@@ -11,6 +11,17 @@ from nova.store import open_db
 MEMINFO = "MemTotal:       16000000 kB\nMemFree:         1000000 kB\nMemAvailable:    6000000 kB\n"
 
 
+def test_host_without_proc_still_reports_the_machine(tmp_path):
+    empty = tmp_path / "noproc"
+    empty.mkdir()
+    host = system.host(proc=empty, root="/", load=lambda: (0.2, 0.1, 0.0), cpus=8, hostname="mac-host")
+    assert host["hostname"] == "mac-host" and host["cpus"] == 8
+    assert host["load"] == [0.2, 0.1, 0.0]
+    assert host["uptime_s"] >= 0
+    assert host["mem"]["total"] >= 0 and host["mem"]["used"] >= 0
+    assert host["disk"]["mount"] == "/" and host["disk"]["total"] > 0
+
+
 def test_host(tmp_path):
     proc = tmp_path / "proc"
     proc.mkdir()

@@ -14,14 +14,14 @@ for arg in "$@"; do
     --heal) HEAL=1 ;;
     -h|--help)
       cat <<'EOF'
-Nova health check — page, runner, Ollama models, and the EnMaas key file.
+Nova health check — page, runner, and optional pieces (Ollama, coding tools, a key).
 
 Usage:
   ./scripts/health-check-nova.sh            # read-only
-  ./scripts/health-check-nova.sh --quick    # skip the model list and Cursor login
-  ./scripts/health-check-nova.sh --heal     # start Ollama and the LaunchAgents, then re-check once
+  ./scripts/health-check-nova.sh --quick    # skip the model list and runner detail
+  ./scripts/health-check-nova.sh --heal     # start Ollama if podman can, and the LaunchAgents, then re-check once
 
-The key value is never printed. A missing dashboard is a warning: Nova does not require it.
+The key value is never printed. Ollama, EnMaas, opencode, Cursor, and a dashboard are warnings when absent: the notes page does not require them. See docs/macos.md.
 EOF
       exit 0
       ;;
@@ -53,18 +53,15 @@ agent_print() { launchctl print "gui/${uid}/$1" 2>/dev/null; }
 agent_loaded() { agent_print "$1" >/dev/null 2>&1; }
 agent_running() { agent_print "$1" | grep -q 'state = running'; }
 
+boot_line=""
 section "Config"
 if [ -f "$conf" ]; then
   pass "nova.toml exists"
-  if grep -q 'boot = "ollama:qwen3.5:9b"' "$conf"; then
-    pass "notes brain is ollama:qwen3.5:9b"
+  boot_line=$(grep -E '^[[:space:]]*boot[[:space:]]*=' "$conf" | head -n 1 || true)
+  if [ -n "$boot_line" ]; then
+    pass "notes brain is set"
   else
-    fail "nova.toml boot model is not ollama:qwen3.5:9b"
-  fi
-  if grep -q 'lanes = "off"' "$conf" && grep -q 'supervise = "off"' "$conf" && grep -q 'commands = "off"' "$conf"; then
-    pass "Jev switches are off"
-  else
-    warn "a Jev switch is not off"
+    warn "nova.toml has no brain.boot; NOVA uses its built-in default"
   fi
   if grep -q 'sk-oai-' "$conf" || grep -q 'ENMAAS_API_KEY' "$conf"; then
     fail "nova.toml contains an EnMaas secret"
@@ -72,13 +69,13 @@ if [ -f "$conf" ]; then
     pass "nova.toml has no EnMaas secret"
   fi
 else
-  fail "missing $conf — run scripts/configure-nova-travis.sh"
+  fail "missing $conf — see ${repo}/docs/macos.md"
 fi
 
 if [ -d "$HOME/.local/share/nova/workspace" ]; then
   pass "default workspace exists"
 else
-  fail "missing ~/.local/share/nova/workspace"
+  warn "no ~/.local/share/nova/workspace yet (created on first start)"
 fi
 
 section "Key"
@@ -93,28 +90,25 @@ elif [ -f "$key_file" ]; then
     fail "key file is not mode 600 ($key_file)"
   fi
 else
-  fail "no ENMAAS_API_KEY in the env file and no key file"
+  warn "no ENMAAS_API_KEY (optional; coding runs that need it stay unavailable)"
 fi
 
 section "Ollama"
 if curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
   pass "Ollama answers on :11434"
   if [ "$QUICK" -eq 0 ]; then
-    names=$(curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; print("\n".join(m.get("name","") for m in json.load(sys.stdin).get("models",[])))')
-    for model in qwen3.5:9b qwen3:14b nomic-embed-text:latest; do
-      if printf '%s\n' "$names" | grep -Fxq "$model"; then
-        pass "model $model"
+    wanted=$(printf '%s' "$boot_line" | sed -n 's/.*"ollama:\([^"]*\)".*/\1/p')
+    if [ -n "$wanted" ]; then
+      names=$(curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; print("\n".join(m.get("name","") for m in json.load(sys.stdin).get("models",[])))')
+      if printf '%s\n' "$names" | grep -Fxq "$wanted"; then
+        pass "boot model $wanted is installed"
       else
-        if [ "$model" = "qwen3.5:9b" ]; then
-          fail "model $model is missing"
-        else
-          warn "model $model is missing (Open Brain uses it)"
-        fi
+        warn "boot model $wanted is not in Ollama"
       fi
-    done
+    fi
   fi
 else
-  fail "Ollama is not answering. Start AI Brain: ~/start-ai-brain.sh"
+  warn "Ollama is not answering on :11434. A local brain needs it; a Claude brain does not."
   if [ "$HEAL" -eq 1 ] && command -v podman >/dev/null 2>&1; then
     podman start ollama >/dev/null 2>&1 && HEAL_DID=1
   fi
@@ -154,13 +148,13 @@ if [ "$QUICK" -eq 0 ]; then
     cursor=$(printf '%s' "$runner" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("auto" in ((d.get("models") or {}).get("cursor") or []))')
     if [ "$alive" = "True" ]; then pass "runner is alive"; else fail "runner heartbeat is not alive"; fi
     if [ "$count" -gt 0 ] 2>/dev/null; then pass "OpenCode lists $count models"; else warn "OpenCode model list is empty"; fi
-    if [ "$cursor" = "True" ]; then pass "Cursor is offered (auto)"; else fail "Cursor is not offered"; fi
+    if [ "$cursor" = "True" ]; then pass "Cursor is offered (auto)"; else warn "Cursor is not offered (optional)"; fi
   else
-    fail "GET /api/runner failed"
+    warn "GET /api/runner failed (the runner is optional until a coding run)"
   fi
-  if command -v opencode >/dev/null 2>&1; then pass "opencode on PATH"; else fail "opencode is not on PATH"; fi
-  if command -v agent >/dev/null 2>&1; then pass "agent on PATH"; else fail "agent is not on PATH"; fi
-  if [ -f "$repo/ui/dist/index.html" ]; then pass "UI build exists"; else fail "UI build missing — run scripts/configure-nova-travis.sh"; fi
+  if command -v opencode >/dev/null 2>&1; then pass "opencode on PATH"; else warn "opencode is not on PATH (optional)"; fi
+  if command -v agent >/dev/null 2>&1; then pass "agent on PATH"; else warn "agent is not on PATH (optional)"; fi
+  if [ -f "$repo/ui/dist/index.html" ]; then pass "UI build exists"; else fail "UI build missing — npm --prefix ui install && npm --prefix ui run build"; fi
 fi
 
 section "Neighbors"

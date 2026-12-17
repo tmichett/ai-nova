@@ -1,6 +1,6 @@
 #!/bin/bash
-# Start Nova on this Mac. Ollama must already be the Podman container used by AI Brain.
-# Does not rebuild the UI or rewrite nova.toml.
+# Start Nova on this Mac. Does not rebuild the UI or rewrite nova.toml.
+# Ollama is optional: a Claude brain does not need it. See docs/macos.md.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,7 +11,7 @@ usage() {
   cat <<EOF
 Usage: start-nova.sh [options]
 
-Start the Ollama container if it is stopped, then Nova's LaunchAgents.
+Try to start a Podman container named ollama when it is down, then Nova's LaunchAgents. Ollama is optional.
 
 Options:
   --check-only   Report status only; do not start anything
@@ -19,7 +19,7 @@ Options:
 
 Page:  http://127.0.0.1:4700
 Full check: ${repo}/scripts/health-check-nova.sh
-First install: ${repo}/scripts/configure-nova-travis.sh
+Setup: ${repo}/docs/macos.md
 EOF
 }
 
@@ -58,28 +58,24 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
 fi
 
 if ! ollama_up; then
-  if ! command -v podman >/dev/null 2>&1; then
-    echo "Ollama is down and podman is not on PATH. Start AI Brain first: ~/start-ai-brain.sh" >&2
-    exit 1
+  if command -v podman >/dev/null 2>&1; then
+    echo "Ollama is down. Trying: podman start ollama"
+    if podman start ollama; then
+      i=0
+      while [ "$i" -lt 30 ]; do
+        if ollama_up; then break; fi
+        i=$((i + 1))
+        sleep 1
+      done
+    fi
   fi
-  echo "Starting Ollama container..."
-  podman start ollama
-  ready=0
-  i=0
-  while [ "$i" -lt 30 ]; do
-    if ollama_up; then ready=1; break; fi
-    i=$((i + 1))
-    sleep 1
-  done
-  if [ "$ready" -ne 1 ]; then
-    echo "Ollama did not answer within 30s. Start AI Brain first: ~/start-ai-brain.sh" >&2
-    exit 1
+  if ! ollama_up; then
+    echo "Ollama is not answering on :11434. Continuing. A local brain needs it. See ${repo}/docs/macos.md" >&2
   fi
 fi
 
 if [ ! -f "$HOME/.config/nova/nova.toml" ]; then
-  echo "Missing ~/.config/nova/nova.toml. Run: ${repo}/scripts/configure-nova-travis.sh" >&2
-  exit 1
+  echo "No ~/.config/nova/nova.toml. Nova uses built-in defaults until you add one. See ${repo}/docs/macos.md" >&2
 fi
 
 if ! agent_loaded com.nova.serve || ! agent_loaded com.nova.runner; then

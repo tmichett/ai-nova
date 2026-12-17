@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import re
-import tomllib
 import shutil
+import tempfile
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -80,6 +81,10 @@ class Config:
     top_k: int = 6
     excerpt_chars: int = 700
     history_turns: int = 4
+    # where a new visit starts searching: "brain" (AI Brain) or "vault" (every indexed note)
+    chat_scope: str = "brain"
+    # the nova.toml this process loaded; None when the process was given a Config with no file
+    config_path: Path | None = None
     # the LAN listener: HTTPS with NOVA's own CA, a password login for everything (see remote design)
     remote_enabled: bool = False
     remote_bind: str = "0.0.0.0"
@@ -287,6 +292,12 @@ def load_config(path: Path | None = None) -> Config:
     for key in ("prompt_budget", "top_k", "excerpt_chars", "history_turns"):
         if key in chat:
             values[key] = int(chat[key])
+    if "scope" in chat:
+        scope = str(chat["scope"])
+        if scope not in ("brain", "vault"):
+            raise ValueError(f'chat.scope must be "brain" or "vault", got {chat["scope"]!r}')
+        values["chat_scope"] = scope
+    values["config_path"] = path
 
     values["known_questions"] = tuple(
         (str(entry["ask"]), tuple(str(n) for n in entry.get("notes", ())), str(entry.get("scope", "brain")))
@@ -435,3 +446,102 @@ def load_config(path: Path | None = None) -> Config:
             f"{', '.join(cfg.claude_models)}"
         )
     return cfg
+
+
+def _inline_assign(line: str, key: str, literal: str) -> str:
+    """Replace `key = value` inside a one-line inline table, or add it before `}`."""
+    assignment = re.compile(
+        rf"(\b{re.escape(key)}\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|true|false|-?\d+(?:\.\d+)?)"
+    )
+    if assignment.search(line):
+        return assignment.sub(lambda match: match.group(1) + literal, line, count=1)
+    return re.sub(
+        r"\}(\s*(?:#.*)?)$",
+        lambda match: f", {key} = {literal} }}" + match.group(1),
+        line,
+        count=1,
+    )
+
+
+def assign_toml_key(path: Path, section: str, key: str, literal: str) -> None:
+    """Set `section.key` to a TOML literal and leave every other line alone.
+
+    A header comment (`[chat]  # answers`), a root dotted key (`chat.scope = ...`),
+    and a one-line inline table are updated in place. The new text is parsed
+    before the file is replaced. A file that does not parse, or an edit that
+    would not, is left untouched.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", section) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError(f"refusing to write [{section}] {key}; nothing was written")
+    try:
+        expected = tomllib.loads(f"v = {literal}")["v"]
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"refusing to write {literal!r}; nothing was written") from exc
+    original = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if path.is_file():
+        try:
+            tomllib.loads(original)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{path} does not parse ({exc}); nothing was written") from exc
+    lines = original.splitlines()
+    header = re.compile(rf"^\s*\[{re.escape(section)}\]\s*(?:#.*)?$")
+    dotted = re.compile(rf"^\s*{re.escape(section)}\.{re.escape(key)}\s*=")
+    one_line = re.compile(rf"^\s*{re.escape(section)}\s*=\s*\{{.*\}}\s*(?:#.*)?$")
+    opened = re.compile(rf"^\s*{re.escape(section)}\s*=\s*\{{")
+    new_line = f"{key} = {literal}"
+    start = next((i for i, text in enumerate(lines) if header.match(text)), None)
+    if start is not None:
+        end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*\[", lines[i])), len(lines))
+        active = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        hit = next((i for i in range(start + 1, end) if active.match(lines[i])), None)
+        if hit is not None:
+            lines[hit] = new_line
+        else:
+            lines.insert(start + 1, new_line)
+    else:
+        dotted_at = next((i for i, text in enumerate(lines) if dotted.match(text)), None)
+        inline_at = next((i for i, text in enumerate(lines) if one_line.match(text)), None)
+        if dotted_at is not None:
+            lines[dotted_at] = f"{section}.{key} = {literal}"
+        elif inline_at is not None:
+            lines[inline_at] = _inline_assign(lines[inline_at], key, literal)
+        elif any(opened.match(text) for text in lines):
+            raise ValueError(
+                f"[{section}] is a multi-line inline table; nothing was written"
+            )
+        else:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.extend([f"[{section}]", new_line])
+    text = "\n".join(lines) + "\n"
+    try:
+        got = tomllib.loads(text).get(section, {}).get(key)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(
+            f"{path} would not parse after setting [{section}] {key} ({exc}); nothing was written"
+        ) from exc
+    if got != expected:
+        raise ValueError(f"{path}: [{section}] {key} would not take the new value; nothing was written")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o7777 if path.is_file() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".nova.toml.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_chat_scope(path: Path, scope: str) -> None:
+    """Set `[chat] scope` and leave every other line alone."""
+    if scope not in ("brain", "vault"):
+        raise ValueError(f'chat.scope must be "brain" or "vault", got {scope!r}')
+    assign_toml_key(path, "chat", "scope", f'"{scope}"')
+
+
+def write_vault_whole(path: Path, enabled: bool) -> None:
+    """Set `[vault] whole` and leave every other line alone."""
+    assign_toml_key(path, "vault", "whole", "true" if enabled else "false")

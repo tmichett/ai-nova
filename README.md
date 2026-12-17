@@ -5,10 +5,11 @@
 [![Python 3.13](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Linux](https://img.shields.io/badge/runs%20on-Linux-FCC624?logo=linux&logoColor=black)](#install-step-by-step)
 [![Windows (WSL)](https://img.shields.io/badge/runs%20on-Windows%20%28WSL%29-0078D4?logo=windows&logoColor=white)](#windows-wsl)
+[![macOS](https://img.shields.io/badge/runs%20on-macOS-000000?logo=apple&logoColor=white)](docs/macos.md)
 [![Local LLM: Ollama](https://img.shields.io/badge/local%20LLM-Ollama-black?logo=ollama&logoColor=white)](https://ollama.com)
 [![Works with Obsidian](https://img.shields.io/badge/works%20with-Obsidian-7C3AED?logo=obsidian&logoColor=white)](https://obsidian.md)
 
-**A private AI assistant that lives on your own computer: Linux, or Windows 11 through WSL.** NOVA turns your notes into a 3D brain you can fly
+**A private AI assistant that lives on your own computer: Linux, Windows 11 through WSL, or macOS.** NOVA turns your notes into a 3D brain you can fly
 through, answers questions from them in a few seconds on a local model, and tells you exactly which note every
 answer came from. It remembers what you tell it, runs coding agents for you (Claude Code, opencode, Cursor,
 Codex), and keeps their skills and scheduled chores in one place. Talk to it hands-free ("hey NOVA, turn off the
@@ -278,7 +279,8 @@ The full list of features is in [docs/features.md](docs/features.md).
 ## Install, step by step
 
 NOVA runs on Linux. It is tested on Fedora 45, Ubuntu 26.04, Debian 13 and Arch Linux, and on Windows 11 through WSL (see
-[Windows (WSL)](#windows-wsl) below); other distributions work if they have the same tools.
+[Windows (WSL)](#windows-wsl) below); other distributions work if they have the same tools. On a Mac, follow
+[docs/macos.md](docs/macos.md): LaunchAgents start the page and the runner, and Ollama plus the coding-agent CLIs are optional.
 
 **1. Install the basics.** Open a terminal and run:
 
@@ -339,6 +341,10 @@ done and never overwrites your settings. Settings live in `~/.config/nova/nova.t
 in [config/nova.example.toml](config/nova.example.toml)); NOVA's own data is in `~/.local/share/nova/`.
 Add or remove the Home and Kitchen modules later with `uv run nova module add|remove home|kitchen` (`uv run nova module`
 lists them); removing moves their data into a backup folder and adding restores it.
+
+### macOS
+
+The page and the runner start at login through two LaunchAgents. Setup, `nova.toml`, and the start and health scripts are in [docs/macos.md](docs/macos.md). `scripts/install.sh` is the Linux installer; it is not the Mac path.
 
 ### Windows (WSL)
 

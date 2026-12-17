@@ -2619,6 +2619,21 @@ def test_voice_diag_switches_off_however_it_ends(monkeypatch, capsys):
     assert "500" in out and "Traceback" not in out
 
 
+async def test_a_voice_turn_searches_the_saved_scope(room, monkeypatch):
+    r = room()
+    r.deps.cfg = replace(r.deps.cfg, chat_scope="vault")
+    r.hf.deps = r.deps
+    seen = {}
+
+    async def fake_turn(*args, **kwargs):
+        seen["scope"] = kwargs.get("scope")
+        yield "token", {"text": "Noted."}
+
+    monkeypatch.setattr(handsfree.chat, "run_turn", fake_turn)
+    await r.hf._turn("c1", "where is the hose", asyncio.Queue())
+    assert seen["scope"] == "vault"
+
+
 def test_the_diagnostics_api(client, monkeypatch):
     with client() as c:
         assert c.get("/api/voice/handsfree/diag").json() == {"enabled": False, "since": None, "total": 0,

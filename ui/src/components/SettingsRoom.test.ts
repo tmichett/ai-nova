@@ -9,7 +9,11 @@ vi.mock('../lib/voice', async (importOriginal) => {
   return { ...real, voiceApi: { ...real.voiceApi, ...api } }
 })
 
-import { VoiceGroup } from './SettingsRoom'
+vi.mock('../lib/session', () => ({
+  sessionApi: { me: vi.fn().mockResolvedValue({ remote: false }) },
+}))
+
+import { SettingsRoom, VoiceGroup } from './SettingsRoom'
 import type { VoiceStatus } from '../lib/voice'
 
 const OFF: VoiceStatus = {
@@ -20,6 +24,41 @@ const ON: VoiceStatus = {
   ...OFF, enabled: true, state: 'ready', rss_mb: 1100,
   listening: { enabled: true, state: 'listening', detail: '', phase: 'listening', heard: '', error: '' },
 }
+
+const WARNING = 'Whole vault on Claude: passages from any of your notes leave this machine.'
+
+describe('SettingsRoom notes search', () => {
+  let host: HTMLDivElement
+  let root: Root
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    api.status.mockResolvedValue(OFF)
+    api.voices.mockReturnValue(new Promise(() => {}))
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+  afterEach(() => { act(() => root.unmount()); host.remove() })
+
+  const render = async (brainWhere: string | undefined, noteScope: 'brain' | 'vault' = 'brain') => {
+    await act(async () => {
+      root.render(createElement(SettingsRoom, {
+        theme: 'nova', menu: 'wide', onTheme: () => {}, onMenu: () => {},
+        noteScope, noteError: null, onNoteScope: () => {}, brainWhere,
+      }))
+    })
+  }
+
+  it('warns before Whole vault is saved when the brain is Claude', async () => {
+    await render('cloud', 'brain')
+    expect(host.textContent).toContain(WARNING)
+  })
+
+  it('stays quiet for a local brain', async () => {
+    await render('local', 'vault')
+    expect(host.textContent).not.toContain(WARNING)
+  })
+})
 
 describe('VoiceGroup', () => {
   let host: HTMLDivElement

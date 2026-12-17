@@ -122,6 +122,50 @@ def test_a_catch_all_note_can_still_be_a_source(index, corpus_cfg):
     assert titles(index.search("zebra crossing")) == ["hot"]
 
 
+def test_common_words_do_not_hide_the_note_with_the_rare_words(index, corpus_cfg):
+    for n in range(22):
+        write(corpus_cfg.vault_dir / "Notes" / f"common-{n}.md",
+              "The vault file link stores information in a markdown file.\n")
+    write(corpus_cfg.vault_dir / "Notes" / "Nova test report.md",
+          "Capital of Poland — Warsaw (Warszawa).\n")
+    index.refresh()
+    hits = index.search(
+        "What is the capital of poland? Also show me the link to the vault file where the information was stored")
+    assert [h.title for h in hits] == ["Nova test report"]
+    assert hits[0].path == "Notes/Nova test report.md"
+    assert "Warsaw" in hits[0].excerpt
+
+
+def test_one_rare_word_does_not_drop_notes_matching_the_rest(index, corpus_cfg):
+    # Titles stay off the question's words, so a title match cannot smuggle the note in.
+    for n in range(22):
+        write(corpus_cfg.vault_dir / "Notes" / f"lab-{n}.md",
+              "We decide nova memory in the lab notes.\n")
+    write(corpus_cfg.vault_dir / "Notes" / "scratch.md", "yesterday yesterday yesterday\n")
+    write(corpus_cfg.vault_dir / "Notes" / "loose.md", "Only yesterday is written here.\n")
+    # Enough other notes that a word in 22 notes is common, and still rare enough for BM25 to keep it.
+    for n in range(400):
+        write(corpus_cfg.vault_dir / "Notes" / f"garden-{n}.md", f"Gardening note {n} about tomatoes and soil.\n")
+    index.refresh()
+    found = titles(index.search("what did we decide about nova memory yesterday"))
+    assert any(name.startswith("lab-") for name in found)
+    assert "scratch" not in found and "loose" not in found
+
+
+def test_an_incidental_rare_word_does_not_replace_the_topic(index, corpus_cfg):
+    for n in range(22):
+        write(corpus_cfg.vault_dir / "Notes" / f"schedule-{n}.md",
+              "nova runs each morning on the schedule.\n")
+    for n in range(3):
+        write(corpus_cfg.vault_dir / "Notes" / f"sketch-{n}.md", "A joke with a punchline.\n")
+    for n in range(400):
+        write(corpus_cfg.vault_dir / "Notes" / f"garden-{n}.md", f"Gardening note {n} about tomatoes and soil.\n")
+    index.refresh()
+    found = titles(index.search("tell me a joke about nova runs"))
+    assert any(name.startswith("schedule-") for name in found)
+    assert not any(name.startswith("sketch-") for name in found)
+
+
 # -- the passage sent to the model ----------------------------------------
 
 def test_excerpt_is_the_passage_that_covers_the_question(index, corpus_cfg):

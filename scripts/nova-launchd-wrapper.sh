@@ -6,7 +6,14 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo"
 
-export PATH="${PATH:+$PATH:}${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# launchd starts with a tiny PATH. Add the usual places a Mac keeps uv and the
+# coding CLIs. Set NOVA_LAUNCH_PATH to replace that list when they live elsewhere
+# (MacPorts, a version manager).
+if [ -n "${NOVA_LAUNCH_PATH:-}" ]; then
+  export PATH="$NOVA_LAUNCH_PATH"
+else
+  export PATH="${PATH:+$PATH:}${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+fi
 
 role="${1:-}"
 case "$role" in
@@ -20,7 +27,7 @@ if [ "$role" = "serve" ]; then
 fi
 
 env_file="${NOVA_ENV_FILE:-$HOME/.cursor/agentic-os.env}"
-key_file="${NOVA_ENMAAS_KEY_FILE:-/Users/travis/enmaas_key}"
+key_file="${NOVA_ENMAAS_KEY_FILE:-$HOME/enmaas_key}"
 
 load_selected_env() {
   local file="$1" line name value
@@ -71,15 +78,15 @@ if [ -z "${ENMAAS_API_KEY:-}" ] && [ -f "$key_file" ]; then
 fi
 
 if [ -z "${ENMAAS_API_KEY:-}" ]; then
-  echo "nova-launchd: ENMAAS_API_KEY is missing from $env_file" >&2
-  exit 1
+  echo "nova-launchd: ENMAAS_API_KEY is unset. Coding runs that need it stay unavailable." >&2
 fi
 
-for tool in uv opencode agent; do
-  command -v "$tool" >/dev/null 2>&1 || { echo "nova-launchd: missing $tool" >&2; exit 1; }
+command -v uv >/dev/null 2>&1 || { echo "nova-launchd: missing uv" >&2; exit 1; }
+for tool in opencode agent; do
+  command -v "$tool" >/dev/null 2>&1 || echo "nova-launchd: $tool is not on PATH. Runs that need it stay unavailable." >&2
 done
 
-if [ -z "${CURSOR_API_KEY:-}" ]; then
+if command -v agent >/dev/null 2>&1 && [ -z "${CURSOR_API_KEY:-}" ]; then
   status_text=$(agent status 2>&1 || true)
   case "$status_text" in
     *"Not logged in"*)

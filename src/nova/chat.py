@@ -179,7 +179,8 @@ def _user_message(hits: list[Hit], question: str, now: datetime | None = None) -
     clock = f"{clock_line(now)}\n\n" if now else ""
     if not hits:
         return clock + question
-    notes = "\n\n".join(f"{_label(hit)}\n{hit.excerpt}" for hit in hits)
+    blocks = ["\n".join((_label(hit), hit.excerpt)) for hit in hits]
+    notes = "\n\n".join(blocks)
     return f"{clock}Notes:\n{notes}\n\nQuestion: {question}"
 
 
@@ -198,6 +199,7 @@ def build_messages(persona: str, history: list[tuple[str, str]], hits: list[Hit]
     """Persona first (identical every turn), then history, then the clock, notes and the question.
 
     To fit the budget, the lowest-ranked notes go first, then the oldest exchanges.
+    The note's path stays out of the prompt. The page opens it from `open_url`.
     """
     history = list(history)
     kept = list(hits)
@@ -450,7 +452,17 @@ async def run_turn(deps: Deps, conversation_id: str | None, text: str,
         route_name = "chat" if kept else "smalltalk"
         yield "route", {"route": route_name}
         if kept:
-            yield "sources", {"ids": sources, "scope": scope}
+            notes = []
+            for hit in kept:
+                if hit.kind != "note":
+                    continue
+                detail = deps.index.node(hit.node_id)
+                notes.append({
+                    "id": hit.node_id,
+                    "title": hit.title,
+                    "open_url": None if detail is None else detail["open_url"],
+                })
+            yield "sources", {"ids": sources, "scope": scope, "notes": notes}
 
         brain = deps.shelf.get()
         timings["model"] = brain.model

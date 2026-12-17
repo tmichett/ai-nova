@@ -1,17 +1,19 @@
 """The Overview's System section: the machine, NOVA's services, chores, skills, Jev today, one verdict.
 
 Collectors and a health rollup, read from inside NOVA:
-/proc and statfs, `systemctl --user show`, NOVA's own database and Jev's logs. Read-only.
+/proc and statfs on Linux, sysctl and vm_stat when /proc is missing, `systemctl --user show`, NOVA's own database and Jev's logs. Read-only.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sqlite3
 import statistics
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -49,18 +51,75 @@ def _meminfo(proc: Path) -> dict[str, int]:
     return found
 
 
+def _posix_mem_and_uptime() -> tuple[int, int, int]:
+    """Memory and uptime when `/proc` is missing (macOS). Zeros if a figure cannot be read."""
+    total = 0
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page = os.sysconf("SC_PAGE_SIZE")
+        if isinstance(pages, int) and isinstance(page, int) and pages > 0 and page > 0:
+            total = pages * page
+    except (ValueError, OSError, AttributeError):
+        total = 0
+    used = 0
+    uptime_s = 0
+    if sys.platform == "darwin":
+        used = _darwin_mem_used(total)
+        uptime_s = _darwin_uptime()
+    return total, used, uptime_s
+
+
+def _darwin_uptime() -> int:
+    try:
+        out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    match = re.search(r"sec\s*=\s*(\d+)", out.stdout)
+    if not match:
+        return 0
+    return max(0, int(time.time()) - int(match.group(1)))
+
+
+def _darwin_mem_used(total: int) -> int:
+    try:
+        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    page = 4096
+    sized = re.search(r"page size of (\d+) bytes", out.stdout)
+    if sized:
+        page = int(sized.group(1))
+    free_pages = 0
+    for line in out.stdout.splitlines():
+        name, sep, rest = line.partition(":")
+        if not sep:
+            continue
+        if name.strip() not in ("Pages free", "Pages speculative"):
+            continue
+        num = rest.strip().rstrip(".")
+        if num.isdigit():
+            free_pages += int(num)
+    if not total or not free_pages:
+        return 0
+    return max(0, total - free_pages * page)
+
+
 def host(proc: Path = Path("/proc"), root: str = "/", load: Callable = os.getloadavg,
          cpus: int | None = None, hostname: str | None = None) -> dict:
-    mem = _meminfo(proc)
-    total = mem.get("MemTotal", 0)
-    used = total - mem.get("MemAvailable", mem.get("MemFree", 0))
+    if (proc / "meminfo").is_file() and (proc / "uptime").is_file():
+        mem = _meminfo(proc)
+        total = mem.get("MemTotal", 0)
+        used = total - mem.get("MemAvailable", mem.get("MemFree", 0))
+        uptime_s = int(float((proc / "uptime").read_text().split()[0]))
+    else:
+        total, used, uptime_s = _posix_mem_and_uptime()
     disk = os.statvfs(root)
     disk_total = disk.f_blocks * disk.f_frsize
     disk_free = disk.f_bavail * disk.f_frsize
     disk_used = disk_total - disk.f_bfree * disk.f_frsize
     return {
         "hostname": hostname or socket.gethostname(),
-        "uptime_s": int(float((proc / "uptime").read_text().split()[0])),
+        "uptime_s": uptime_s,
         "cpus": cpus or os.cpu_count() or 1,
         "load": [round(x, 2) for x in load()],
         "mem": {"total": total, "used": used, "used_pct": round(used * 100 / total, 1) if total else 0},
